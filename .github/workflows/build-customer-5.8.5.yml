@@ -51,6 +51,12 @@ jobs:
           git -C "$env:GITHUB_WORKSPACE\customer-source" apply $patchPath
           if ($LASTEXITCODE -ne 0) { throw "Could not apply 5.8.5 source patch." }
 
+          $isolationTestPath = Join-Path "$env:GITHUB_WORKSPACE\customer-source" "tests\rc14-staff-token-isolation.cjs"
+          $isolationTest = [System.IO.File]::ReadAllText($isolationTestPath)
+          $isolationTest = $isolationTest.Replace("\n  if \(!isTrustedSender", "\s*if \(!isTrustedSender")
+          if (-not $isolationTest.Contains("\s*if \(!isTrustedSender")) { throw "Could not make the staff isolation source check line-ending agnostic." }
+          [System.IO.File]::WriteAllText($isolationTestPath, $isolationTest, [System.Text.UTF8Encoding]::new($false))
+
           # Keep the backup error message inside the React state setter call.
           $settingsPath = Join-Path "$env:GITHUB_WORKSPACE\customer-source" "src\pages\SettingsPage.tsx"
           $settingsSource = [System.IO.File]::ReadAllText($settingsPath)
