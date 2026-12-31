@@ -16,6 +16,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
+      - name: Checkout updater repository and patch parts
+        uses: actions/checkout@v4
+
       - name: Download and extract customer 5.8.3 source
         shell: pwsh
         run: |
@@ -109,8 +112,8 @@ jobs:
         with:
           name: meyuba-customer-5.8.5-source
           path: |
-            \${{ runner.temp }}\MEYUBA-POS-Musteri-5.8.5-KAYNAK.zip
-            \${{ runner.temp }}\MEYUBA-POS-Musteri-5.8.5-SHA256.txt
+            ${{ runner.temp }}\MEYUBA-POS-Musteri-5.8.5-KAYNAK.zip
+            ${{ runner.temp }}\MEYUBA-POS-Musteri-5.8.5-SHA256.txt
           if-no-files-found: error
           retention-days: 30
 
