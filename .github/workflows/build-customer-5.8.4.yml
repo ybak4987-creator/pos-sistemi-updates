@@ -29,7 +29,10 @@ jobs:
         run: |
           function Replace-Once([string]$File, [string]$Old, [string]$New) {
             $content = [System.IO.File]::ReadAllText($File)
-            if (-not $content.Contains($Old)) { throw "Expected source text was not found in $File" }
+            if (-not $content.Contains($Old)) {
+              Write-Host "Missing patch target in $File : $Old"
+              throw "Expected source text was not found."
+            }
             $content = $content.Replace($Old, $New)
             [System.IO.File]::WriteAllText($File, $content, [System.Text.UTF8Encoding]::new($false))
           }
@@ -40,22 +43,16 @@ jobs:
           $stateNew = $stateOld + [Environment]::NewLine + "  const [imagePreviewError, setImagePreviewError] = useState(false);"
           Replace-Once "src/pages/ProductsPage.tsx" $stateOld $stateNew
 
-          $oldValidation = @'
-      try { const parsedImageUrl = new URL(imageUrl.trim()); if (!['http:', 'https:'].includes(parsedImageUrl.protocol)) throw new Error(); }
-      catch { setError('Görsel bağlantısı http:// veya https:// ile başlamalı.'); return; }
-          '@.TrimEnd()
-          $newValidation = @'
-      try {
-        const parsedImageUrl = new URL(imageUrl.trim());
-        const unchangedLegacyHttpImage = Boolean(product?.image_url && product.image_url === imageUrl.trim() && parsedImageUrl.protocol === 'http:');
-        if (parsedImageUrl.protocol !== 'https:' && !unchangedLegacyHttpImage) throw new Error();
-      } catch { setError('Yeni görsel bağlantısı HTTPS ile başlamalı ve doğrudan bir görsel dosyasını göstermeli.'); return; }
-          '@.TrimEnd()
-          Replace-Once "src/pages/ProductsPage.tsx" $oldValidation $newValidation
+          $oldTry = "      try { const parsedImageUrl = new URL(imageUrl.trim()); if (!['http:', 'https:'].includes(parsedImageUrl.protocol)) throw new Error(); }"
+          $newTry = "      try {" + [Environment]::NewLine + "        const parsedImageUrl = new URL(imageUrl.trim());" + [Environment]::NewLine + "        const unchangedLegacyHttpImage = Boolean(product?.image_url && product.image_url === imageUrl.trim() && parsedImageUrl.protocol === 'http:');" + [Environment]::NewLine + "        if (parsedImageUrl.protocol !== 'https:' && !unchangedLegacyHttpImage) throw new Error();" + [Environment]::NewLine + "      }"
+          Replace-Once "src/pages/ProductsPage.tsx" $oldTry $newTry
+          Replace-Once "src/pages/ProductsPage.tsx" "      catch { setError('Görsel bağlantısı http:// veya https:// ile başlamalı.'); return; }" "      catch { setError('Yeni görsel bağlantısı HTTPS ile başlamalı ve doğrudan bir görsel dosyasını göstermeli.'); return; }"
 
           Replace-Once "src/pages/ProductsPage.tsx" "onClick={() => setImageUrl('')}" "onClick={() => { setImagePreviewError(false); setImageUrl(''); }}"
           Replace-Once "src/pages/ProductsPage.tsx" 'className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-inner">' 'className="flex h-24 w-24 shrink-0 flex-col items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-inner" aria-live="polite">'
-          Replace-Once "src/pages/ProductsPage.tsx" '{imageUrl ? <img src={imageUrl} alt="Ürün görseli önizleme" className="h-full w-full object-cover" onError={e => { e.currentTarget.style.opacity = ''0.25''; }} /> : <Package size={30} className="text-slate-300"/>}' '{imageUrl && !imagePreviewError ? <img key={imageUrl} src={imageUrl} alt="Ürün görseli önizleme" className="h-full w-full object-cover" onLoad={() => setImagePreviewError(false)} onError={() => setImagePreviewError(true)} /> : imageUrl && imagePreviewError ? <><ImageOff size={25} className="text-rose-400"/><span className="px-1 text-center text-[9px] font-semibold leading-3 text-rose-500">Görsel açılamadı</span></> : <Package size={30} className="text-slate-300"/>}'
+          $oldPreview = '{imageUrl ? <img src={imageUrl} alt="Ürün görseli önizleme" className="h-full w-full object-cover" onError={e => { e.currentTarget.style.opacity = ''0.25''; }} /> : <Package size={30} className="text-slate-300"/>}'
+          $newPreview = '{imageUrl && !imagePreviewError ? <img key={imageUrl} src={imageUrl} alt="Ürün görseli önizleme" className="h-full w-full object-cover" onLoad={() => setImagePreviewError(false)} onError={() => setImagePreviewError(true)} /> : imageUrl && imagePreviewError ? <><ImageOff size={25} className="text-rose-400"/><span className="px-1 text-center text-[9px] font-semibold leading-3 text-rose-500">Görsel açılamadı</span></> : <Package size={30} className="text-slate-300"/>}'
+          Replace-Once "src/pages/ProductsPage.tsx" $oldPreview $newPreview
           Replace-Once "src/pages/ProductsPage.tsx" "try { setImageUrl(await compressProductImage(file)); }" "try { setImagePreviewError(false); setImageUrl(await compressProductImage(file)); }"
           Replace-Once "src/pages/ProductsPage.tsx" "onChange={e => setImageUrl(e.target.value)}" "onChange={e => { setImagePreviewError(false); setImageUrl(e.target.value); }}"
           Replace-Once "src/pages/ProductsPage.tsx" "Yüklenen görseller otomatik küçültülür (en fazla 640 px / yaklaşık 420 KB) ve bu bilgisayarın yerel ürün kaydında saklanır." "Yüklenen görseller otomatik küçültülür (en fazla 640 px / yaklaşık 420 KB). URL kullanıyorsan doğrudan görsel dosyasının HTTPS adresini yapıştır. Önizleme otomatik açılır; web sayfası bağlantıları görsel değildir ve gösterilmez."
