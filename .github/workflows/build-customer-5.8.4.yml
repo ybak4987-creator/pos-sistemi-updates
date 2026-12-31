@@ -1,0 +1,130 @@
+name: Build and publish MEYUBA POS Customer 5.8.4
+
+on:
+  push:
+    branches:
+      - work/publish-meyuba-5.8.4
+    paths:
+      - .github/workflows/build-customer-5.8.4.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Download customer source archive
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/ybak4987-creator/YEN-/main/MEYUBA-POS-Musteri-5.8.3-KAYNAK.zip" -OutFile "$env:RUNNER_TEMP\customer-source.zip"
+          if ((Get-Item "$env:RUNNER_TEMP\customer-source.zip").Length -lt 1000000) { throw "Customer source archive download is incomplete." }
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\customer-source.zip" -DestinationPath "$env:GITHUB_WORKSPACE\customer-source" -Force
+
+      - name: Apply 5.8.4 HTTPS image preview fix
+        shell: pwsh
+        working-directory: customer-source
+        run: |
+          function Replace-Once([string]$File, [string]$Old, [string]$New) {
+            $content = [System.IO.File]::ReadAllText($File)
+            if (-not $content.Contains($Old)) { throw "Expected source text was not found in $File" }
+            $content = $content.Replace($Old, $New)
+            [System.IO.File]::WriteAllText($File, $content, [System.Text.UTF8Encoding]::new($false))
+          }
+
+          Replace-Once "index.html" "img-src 'self' data: blob:;" "img-src 'self' data: blob: https:;"
+
+          $stateOld = "  const [imageUrl, setImageUrl] = useState(product?.image_url || '');"
+          $stateNew = $stateOld + [Environment]::NewLine + "  const [imagePreviewError, setImagePreviewError] = useState(false);"
+          Replace-Once "src/pages/ProductsPage.tsx" $stateOld $stateNew
+
+          $oldValidation = @'
+                try { const parsedImageUrl = new URL(imageUrl.trim()); if (!['http:', 'https:'].includes(parsedImageUrl.protocol)) throw new Error(); }
+                catch { setError('Görsel bağlantısı http:// veya https:// ile başlamalı.'); return; }
+          '@.Trim()
+          $newValidation = @'
+                try {
+                  const parsedImageUrl = new URL(imageUrl.trim());
+                  const unchangedLegacyHttpImage = Boolean(product?.image_url && product.image_url === imageUrl.trim() && parsedImageUrl.protocol === 'http:');
+                  if (parsedImageUrl.protocol !== 'https:' && !unchangedLegacyHttpImage) throw new Error();
+                } catch { setError('Yeni görsel bağlantısı HTTPS ile başlamalı ve doğrudan bir görsel dosyasını göstermeli.'); return; }
+          '@.Trim()
+          Replace-Once "src/pages/ProductsPage.tsx" $oldValidation $newValidation
+
+          Replace-Once "src/pages/ProductsPage.tsx" "onClick={() => setImageUrl('')}" "onClick={() => { setImagePreviewError(false); setImageUrl(''); }}"
+          Replace-Once "src/pages/ProductsPage.tsx" 'className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-inner">' 'className="flex h-24 w-24 shrink-0 flex-col items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-inner" aria-live="polite">'
+          Replace-Once "src/pages/ProductsPage.tsx" '{imageUrl ? <img src={imageUrl} alt="Ürün görseli önizleme" className="h-full w-full object-cover" onError={e => { e.currentTarget.style.opacity = ''0.25''; }} /> : <Package size={30} className="text-slate-300"/>}' '{imageUrl && !imagePreviewError ? <img key={imageUrl} src={imageUrl} alt="Ürün görseli önizleme" className="h-full w-full object-cover" onLoad={() => setImagePreviewError(false)} onError={() => setImagePreviewError(true)} /> : imageUrl && imagePreviewError ? <><ImageOff size={25} className="text-rose-400"/><span className="px-1 text-center text-[9px] font-semibold leading-3 text-rose-500">Görsel açılamadı</span></> : <Package size={30} className="text-slate-300"/>}'
+          Replace-Once "src/pages/ProductsPage.tsx" "try { setImageUrl(await compressProductImage(file)); }" "try { setImagePreviewError(false); setImageUrl(await compressProductImage(file)); }"
+          Replace-Once "src/pages/ProductsPage.tsx" "onChange={e => setImageUrl(e.target.value)}" "onChange={e => { setImagePreviewError(false); setImageUrl(e.target.value); }}"
+          Replace-Once "src/pages/ProductsPage.tsx" "Yüklenen görseller otomatik küçültülür (en fazla 640 px / yaklaşık 420 KB) ve bu bilgisayarın yerel ürün kaydında saklanır." "Yüklenen görseller otomatik küçültülür (en fazla 640 px / yaklaşık 420 KB). URL kullanıyorsan doğrudan görsel dosyasının HTTPS adresini yapıştır. Önizleme otomatik açılır; web sayfası bağlantıları görsel değildir ve gösterilmez."
+
+          Get-ChildItem "tests" -Filter "*.cjs" -File | ForEach-Object {
+            $test = [System.IO.File]::ReadAllText($_.FullName)
+            $test = $test.Replace("5.8.3", "5.8.4")
+            [System.IO.File]::WriteAllText($_.FullName, $test, [System.Text.UTF8Encoding]::new($false))
+          }
+
+          $oldCsp = "assert.match(html, /img-src 'self' data: blob:/, 'CSP must not allow arbitrary HTTPS image exfiltration');"
+          $newCsp = "assert.match(html, /img-src 'self' data: blob: https:/, 'CSP must allow HTTPS product image URLs');" + [Environment]::NewLine + "assert.match(html, /script-src 'self'/, 'External image support must not permit remote scripts');" + [Environment]::NewLine + "assert.match(html, /connect-src 'self' https:\/\/ldlvjixemyrexirzdyio\.supabase\.co wss:\/\/ldlvjixemyrexirzdyio\.supabase\.co http:\/\/127\.0\.0\.1:5173 ws:\/\/127\.0\.0\.1:5173/, 'Image support must not widen the network connection allow-list');"
+          Replace-Once "tests/electron-security-hardening.cjs" $oldCsp $newCsp
+          $oldLog = "console.log('PASS Electron security hardening: sandbox, device identity, dev-only DevTools, external URL allow-list, CSP and print popup');"
+          $newLog = @'
+          const products = fs.readFileSync(path.join(root, 'src/pages/ProductsPage.tsx'), 'utf8');
+          assert.match(products, /<img[^>]*src=\{imageUrl\}/, 'Product image URL must feed the live preview');
+          assert.match(products, /onError=\{\(\) => setImagePreviewError\(true\)\}/, 'Broken image URLs must show a recoverable preview error');
+          assert.match(products, /Görsel açılamadı/, 'Broken image URLs must have a visible Turkish explanation');
+          assert.match(products, /setImagePreviewError\(false\)/, 'Changing or uploading an image must clear the previous preview error');
+          console.log('PASS Electron security and product-image URL preview: sandbox, CSP, explicit network allow-list, live preview and fallback state');
+          '@.Trim()
+          Replace-Once "tests/electron-security-hardening.cjs" $oldLog $newLog
+
+          npm version 5.8.4 --no-git-tag-version
+          if ($LASTEXITCODE -ne 0) { throw "Could not update package version to 5.8.4." }
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: customer-source/package-lock.json
+
+      - name: Build and run release checks
+        shell: pwsh
+        working-directory: customer-source
+        env:
+          PROPOS_CUSTOMER_UPDATE_URL: https://github.com/ybak4987-creator/pos-sistemi-updates/releases/latest/download/
+        run: |
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
+          npm install-scripts approve esbuild electron-winstaller
+          if ($LASTEXITCODE -ne 0) { throw "Native build script approval failed." }
+          npm rebuild esbuild electron-winstaller --foreground-scripts
+          if ($LASTEXITCODE -ne 0) { throw "Native build helpers failed." }
+          npm run dist:win:customer
+          if ($LASTEXITCODE -ne 0) { throw "Customer Windows build or regression tests failed." }
+          npm run check:update-artifacts
+          if ($LASTEXITCODE -ne 0) { throw "Updater artifacts validation failed." }
+          npm run check:update-config
+          if ($LASTEXITCODE -ne 0) { throw "Updater feed validation failed." }
+
+      - name: Publish general customer update v5.8.4
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v5.8.4
+          target_commitish: main
+          name: MEYUBA POS Müşteri 5.8.4
+          body: |
+            MEYUBA POS Müşteri 5.8.4
+
+            - HTTPS ürün görseli URL önizlemesi düzeltildi.
+            - Görsel URL değiştirildiğinde önizleme yeniden yüklenir.
+            - Açılmayan görseller için Türkçe hata durumu gösterilir.
+            - Güvenlik politikası yalnızca görsel kaynağı için genişletildi; script ve connect izinleri korunmuştur.
+          files: |
+            customer-source/release/latest.yml
+            customer-source/release/MEYUBA-POS-5.8.4-x64.exe
+            customer-source/release/MEYUBA-POS-5.8.4-x64.exe.blockmap
+          fail_on_unmatched_files: true
+          make_latest: true
