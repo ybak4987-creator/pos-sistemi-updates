@@ -57,6 +57,14 @@ jobs:
           if (-not $isolationTest.Contains("\s*if \(!isTrustedSender")) { throw "Could not make the staff isolation source check line-ending agnostic." }
           [System.IO.File]::WriteAllText($isolationTestPath, $isolationTest, [System.Text.UTF8Encoding]::new($false))
 
+          $cartTestPath = Join-Path "$env:GITHUB_WORKSPACE\customer-source" "tests\customer-cart-four-actions-and-credit-clear.cjs"
+          $cartTest = [System.IO.File]::ReadAllText($cartTestPath)
+          $oldSaleBoundary = 'const saleSuccessEnd = pos.indexOf("} else {\n                setSaleFeedback(''Satış kaydedilemedi", saleSuccessStart);'
+          $newSaleBoundary = 'const saleSuccessBoundary = /\}\s*else\s*\{\s*setSaleFeedback\(''Satış kaydedilemedi/.exec(pos.slice(saleSuccessStart));' + [Environment]::NewLine + 'const saleSuccessEnd = saleSuccessBoundary ? saleSuccessStart + saleSuccessBoundary.index : -1;'
+          if (-not $cartTest.Contains($oldSaleBoundary)) { throw "Could not find the old cart success-branch source assertion." }
+          $cartTest = $cartTest.Replace($oldSaleBoundary, $newSaleBoundary)
+          [System.IO.File]::WriteAllText($cartTestPath, $cartTest, [System.Text.UTF8Encoding]::new($false))
+
           # Keep the backup error message inside the React state setter call.
           $settingsPath = Join-Path "$env:GITHUB_WORKSPACE\customer-source" "src\pages\SettingsPage.tsx"
           $settingsSource = [System.IO.File]::ReadAllText($settingsPath)
