@@ -131,7 +131,10 @@ jobs:
           robocopy "$PWD" $exportDir /E /XD node_modules dist release .git | Out-Null
           if ($LASTEXITCODE -ge 8) { throw "Could not stage source ZIP." }
           $zipPath = "$env:RUNNER_TEMP\MEYUBA-POS-Musteri-5.8.5-KAYNAK.zip"
-          Compress-Archive -Path "$exportDir\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          if (Test-Path $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($exportDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          if (-not (Test-Path $zipPath) -or (Get-Item $zipPath).Length -lt 100000) { throw "Source ZIP creation did not produce a valid archive." }
           $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  MEYUBA-POS-Musteri-5.8.5-KAYNAK.zip" | Set-Content "$env:RUNNER_TEMP\MEYUBA-POS-Musteri-5.8.5-SHA256.txt" -Encoding ascii
 
