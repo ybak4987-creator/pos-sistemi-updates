@@ -51,6 +51,20 @@ jobs:
           git -C "$env:GITHUB_WORKSPACE\customer-source" apply $patchPath
           if ($LASTEXITCODE -ne 0) { throw "Could not apply 5.8.5 source patch." }
 
+          # Keep the backup error message inside the React state setter call.
+          $settingsPath = Join-Path "$env:GITHUB_WORKSPACE\customer-source" "src\pages\SettingsPage.tsx"
+          $settingsSource = [System.IO.File]::ReadAllText($settingsPath)
+          $statusPrefix = "    setBackupStatus(window.proposDesktop?.db && !IS_OWNER_EDITION"
+          $statusNeedle = " + (backupScheduleSaveError ?"
+          if (-not $settingsSource.Contains($statusPrefix)) { throw "Settings backup status expression was not found." }
+          if (-not $settingsSource.Contains($statusNeedle)) { throw "Settings backup error suffix was not found." }
+          $settingsSource = $settingsSource.Replace($statusPrefix, "    setBackupStatus((window.proposDesktop?.db && !IS_OWNER_EDITION")
+          $suffixPosition = $settingsSource.IndexOf($statusNeedle)
+          $suffixSemicolon = $settingsSource.IndexOf(";", $suffixPosition)
+          if ($suffixSemicolon -lt 0) { throw "Could not locate the backup status expression ending." }
+          $settingsSource = $settingsSource.Insert($suffixSemicolon, ")")
+          [System.IO.File]::WriteAllText($settingsPath, $settingsSource, [System.Text.UTF8Encoding]::new($false))
+
       - name: Set version and test scripts
         shell: pwsh
         working-directory: customer-source
