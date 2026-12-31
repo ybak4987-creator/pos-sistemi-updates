@@ -130,6 +130,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $exportDir | Out-Null
           robocopy "$PWD" $exportDir /E /XD node_modules dist release .git | Out-Null
           if ($LASTEXITCODE -ge 8) { throw "Could not stage source ZIP." }
+          $global:LASTEXITCODE = 0
           $zipPath = "$env:RUNNER_TEMP\MEYUBA-POS-Musteri-5.8.5-KAYNAK.zip"
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           if (Test-Path $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
