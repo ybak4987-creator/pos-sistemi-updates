@@ -1,0 +1,140 @@
+name: Build and publish MEYUBA POS Customer 5.8.5
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/build-customer-5.8.5.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Download and extract customer 5.8.3 source
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/ybak4987-creator/YEN-/main/MEYUBA-POS-Musteri-5.8.3-KAYNAK.zip" -OutFile "$env:RUNNER_TEMP\customer-source-5.8.3.zip"
+          if ((Get-Item "$env:RUNNER_TEMP\customer-source-5.8.3.zip").Length -lt 1000000) { throw "Customer source archive download is incomplete." }
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\customer-source-5.8.3.zip" -DestinationPath "$env:GITHUB_WORKSPACE\customer-source" -Force
+
+      - name: Apply verified 5.8.5 patch
+        shell: pwsh
+        run: |
+          $patchParts = Get-ChildItem "$env:GITHUB_WORKSPACE\patches" -Filter "customer-5.8.5-*.b64" | Sort-Object Name
+          if ($patchParts.Count -ne 8) { throw "Expected all 8 source patch parts." }
+          $encoded = ($patchParts | ForEach-Object { (Get-Content $_.FullName -Raw).Trim() }) -join ""
+          $compressed = [Convert]::FromBase64String($encoded)
+          $inputStream = [System.IO.MemoryStream]::new($compressed)
+          $gzipStream = [System.IO.Compression.GZipStream]::new($inputStream, [System.IO.Compression.CompressionMode]::Decompress)
+          $patchStream = [System.IO.MemoryStream]::new()
+          $gzipStream.CopyTo($patchStream)
+          $patchPath = "$env:RUNNER_TEMP\customer-5.8.5.patch"
+          [System.IO.File]::WriteAllBytes($patchPath, $patchStream.ToArray())
+          if ((Get-Item $patchPath).Length -lt 50000) { throw "Decoded patch is unexpectedly small." }
+
+          git -C "$env:GITHUB_WORKSPACE\customer-source" init -q
+          if ($LASTEXITCODE -ne 0) { throw "Could not initialize patch workspace." }
+          git -C "$env:GITHUB_WORKSPACE\customer-source" add -A
+          git -C "$env:GITHUB_WORKSPACE\customer-source" -c user.name="MEYUBA Build" -c user.email="build@meyuba.local" commit -qm "source 5.8.3 baseline"
+          if ($LASTEXITCODE -ne 0) { throw "Could not prepare source baseline." }
+          git -C "$env:GITHUB_WORKSPACE\customer-source" apply --check $patchPath
+          if ($LASTEXITCODE -ne 0) { throw "5.8.5 patch does not match the source archive." }
+          git -C "$env:GITHUB_WORKSPACE\customer-source" apply $patchPath
+          if ($LASTEXITCODE -ne 0) { throw "Could not apply 5.8.5 source patch." }
+
+      - name: Set version and test scripts
+        shell: pwsh
+        working-directory: customer-source
+        run: |
+          Get-ChildItem "tests" -Filter "*.cjs" -File | ForEach-Object {
+            $test = [System.IO.File]::ReadAllText($_.FullName)
+            $test = $test.Replace("5.8.3", "5.8.5")
+            [System.IO.File]::WriteAllText($_.FullName, $test, [System.Text.UTF8Encoding]::new($false))
+          }
+
+          node -e "const fs=require('fs');const p=require('./package.json');p.scripts['test:local-db'] += ' && node tests/customer-585-enhancements-regression.cjs && node tests/customer-585-backup-scheduler-regression.cjs';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+String.fromCharCode(10));"
+          if ($LASTEXITCODE -ne 0) { throw "Could not register 5.8.5 regression tests." }
+          npm version 5.8.5 --no-git-tag-version
+          if ($LASTEXITCODE -ne 0) { throw "Could not set customer version to 5.8.5." }
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: customer-source/package-lock.json
+
+      - name: Install dependencies and build Windows customer installer
+        shell: pwsh
+        working-directory: customer-source
+        env:
+          PROPOS_CUSTOMER_UPDATE_URL: https://github.com/ybak4987-creator/pos-sistemi-updates/releases/latest/download/
+        run: |
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
+          npm install-scripts approve esbuild electron-winstaller
+          if ($LASTEXITCODE -ne 0) { throw "Native build script approval failed." }
+          npm rebuild esbuild electron-winstaller --foreground-scripts
+          if ($LASTEXITCODE -ne 0) { throw "Native build helpers failed." }
+          npm run dist:win:customer
+          if ($LASTEXITCODE -ne 0) { throw "Customer Windows build or regression tests failed." }
+          npm run check:update-artifacts
+          if ($LASTEXITCODE -ne 0) { throw "Updater artifacts validation failed." }
+          npm run check:update-config
+          if ($LASTEXITCODE -ne 0) { throw "Updater feed validation failed." }
+
+      - name: Prepare release source ZIP and checksums
+        shell: pwsh
+        working-directory: customer-source
+        run: |
+          $reportAddition = [Environment]::NewLine + "## Windows yayın doğrulaması" + [Environment]::NewLine + "- GitHub Windows Server 2025 / Node.js 26 hattında dist:win:customer, check:update-artifacts ve check:update-config başarılı tamamlandı." + [Environment]::NewLine + "- 1920×1080 düzenleri kaynak regresyon kontrollerinden geçti; farklı fiziksel monitörlerde son görsel kontrol önerilir." + [Environment]::NewLine
+          Add-Content "TEST_RAPORU_CUSTOMER_5.8.5.md" $reportAddition
+          $exportDir = "$env:RUNNER_TEMP\meyuba-customer-source-export"
+          New-Item -ItemType Directory -Force -Path $exportDir | Out-Null
+          robocopy "$PWD" $exportDir /E /XD node_modules dist release .git | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "Could not stage source ZIP." }
+          $zipPath = "$env:RUNNER_TEMP\MEYUBA-POS-Musteri-5.8.5-KAYNAK.zip"
+          Compress-Archive -Path "$exportDir\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  MEYUBA-POS-Musteri-5.8.5-KAYNAK.zip" | Set-Content "$env:RUNNER_TEMP\MEYUBA-POS-Musteri-5.8.5-SHA256.txt" -Encoding ascii
+
+      - name: Upload source ZIP for direct download in ChatGPT
+        uses: actions/upload-artifact@v4
+        with:
+          name: meyuba-customer-5.8.5-source
+          path: |
+            \${{ runner.temp }}\MEYUBA-POS-Musteri-5.8.5-KAYNAK.zip
+            \${{ runner.temp }}\MEYUBA-POS-Musteri-5.8.5-SHA256.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish general customer update v5.8.5
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v5.8.5
+          target_commitish: main
+          name: MEYUBA POS Müşteri 5.8.5
+          body: |
+            MEYUBA POS Müşteri 5.8.5
+
+            - KDV hesaplamasını ayarlardan açma/kapatma.
+            - Gün sonu, 1/2/4/6/12 saatlik, günlük ve haftalık otomatik şifreli yedekleme; 7/14/30/60 yedek saklama.
+            - Daha kısa yedekleme arayüzü ve modül arama/toplu modül işlemleri.
+            - Çoklu ürün seçip geri yüklenebilir çöp kutusuna taşıma.
+            - Ürün ekleme/düzenlemede aramalı kategori seçimi.
+            - Tüm Ürünler ekranında yıldızlı ürünleri üstte sıralama.
+            - Kasa, Satış İadesi, Ayarlar ve diğer ekranlarda geniş ekran yerleşimi.
+            - Modal çevresinde gereksiz uzun kenarlıkların kaldırılması.
+            - Önceki sürümdeki HTTPS ürün görseli URL önizleme düzeltmesi korunmuştur.
+          files: |
+            customer-source/release/latest.yml
+            customer-source/release/MEYUBA-POS-5.8.5-x64.exe
+            customer-source/release/MEYUBA-POS-5.8.5-x64.exe.blockmap
+          fail_on_unmatched_files: true
+          make_latest: true
